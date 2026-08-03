@@ -63,25 +63,38 @@ async def chat_completions(
     await check_budget(team["id"], team.get("daily_budget_usd", 0.0))
 
     enriched_req = enrich_request(request, team)
+    
+    # Try primary provider first
     provider = resolve_provider(enriched_req.model)
 
     try:
         if enriched_req.stream:
-            # (Note: Tracking tokens from streams requires intercepting chunks. 
-            # We are bypassing cost tracking on streams for simplicity in this phase)
             raw_stream = provider.chat_complete_stream(enriched_req)
             return StreamingResponse(sse_stream_generator(raw_stream), media_type="text/event-stream")
         else:
             response = await provider.chat_complete(enriched_req)
-            
-            # 4. Record Token Cost in Redis
-            await record_usage(
-                team_id=team["id"],
-                model=response.model,
-                prompt_tokens=response.usage.prompt_tokens,
-                completion_tokens=response.usage.completion_tokens
-            )
+            await record_usage(team["id"], response.model, response.usage.prompt_tokens, response.usage.completion_tokens)
             return response
             
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Gateway Error: {str(e)}")
+    except Exception as primary_error:
+        # --- PHASE 3: AUTOMATIC FALLBACK ROUTING ---
+        fallback_model = team.get("fallback_model")
+        if not fallback_model or fallback_model == enriched_req.model:
+            raise HTTPException(status_code=500, detail=f"Primary Provider Failed & No Fallback: {str(primary_error)}")
+
+        print(f"⚠️ Primary provider failed [{enriched_req.model}]. Falling back to [{fallback_model}]...")
+        
+        fallback_req = enriched_req.model_copy(update={"model": fallback_model})
+        fallback_provider = resolve_provider(fallback_model)
+        try:
+            if fallback_req.stream:
+                raw_stream = fallback_provider.chat_complete_stream(fallback_req)
+                return StreamingResponse(sse_stream_generator(raw_stream), media_type="text/event-stream")
+            else:
+                response = await fallback_provider.chat_complete(fallback_req)
+                return response
+        except Exception as fallback_error:
+            raise HTTPException(
+                status_code=500, 
+                detail=f"Both primary and fallback providers failed. Primary: {str(primary_error)} | Fallback: {str(fallback_error)}"
+            )
