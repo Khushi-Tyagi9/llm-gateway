@@ -9,8 +9,8 @@ from app.models.schema import ChatCompletionRequest, ChatCompletionResponse
 from app.providers.groq import GroqProvider
 from app.providers.ollama import OllamaProvider
 from app.services.enrichment import enrich_request
-from app.services.rate_limiter import check_rate_limit
-from app.services.budget import check_budget, record_usage
+from app.services.rate_limiter import check_rate_limit, get_current_rpm_usage # Updated import
+from app.services.budget import check_budget, record_usage, get_team_spend # Updated import
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -35,6 +35,18 @@ async def sse_stream_generator(stream: AsyncGenerator[str, None]):
 async def health_check():
     return {"status": "healthy", "service": settings.PROJECT_NAME}
 
+# --- NEW ADMIN API ROUTE ---
+@app.get("/v1/admin/teams/{team_id}/usage")
+async def get_team_usage(team_id: str):
+    """Admin endpoint to view real-time API usage and spend for a specific team."""
+    spend = await get_team_spend(team_id)
+    rpm_usage = await get_current_rpm_usage(team_id)
+    
+    return {
+        "team_id": team_id,
+        "current_daily_spend_usd": round(spend, 6),
+        "current_rpm_usage": rpm_usage
+    }
 @app.post("/v1/chat/completions")
 async def chat_completions(
     request: ChatCompletionRequest,

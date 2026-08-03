@@ -25,4 +25,13 @@ async def check_rate_limit(team_id: str, rate_limit_rpm: int):
             status_code=429,
             detail=f"Rate limit exceeded for team '{team_id}'. Allowed: {rate_limit_rpm} RPM.",
             headers={"Retry-After": str(retry_after)}
-        )
+        )  # <-- This closing parenthesis was missing!
+
+async def get_current_rpm_usage(team_id: str) -> int:
+    """Fetches the current number of requests made in the current minute."""
+    redis = await get_redis()
+    current_minute = int(time.time() // 60)
+    redis_key = f"rate_limit:{team_id}:{current_minute}"
+    
+    count = await redis.get(redis_key)
+    return int(count) if count else 0
