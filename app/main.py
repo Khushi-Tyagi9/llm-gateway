@@ -11,7 +11,7 @@ from app.providers.ollama import OllamaProvider
 from app.services.enrichment import enrich_request
 from app.services.rate_limiter import check_rate_limit, get_current_rpm_usage # Updated import
 from app.services.budget import check_budget, record_usage, get_team_spend # Updated import
-
+from app.services.circuit_breaker import is_circuit_open, record_provider_failure, record_provider_success
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version="1.0.0",
@@ -52,40 +52,45 @@ async def chat_completions(
     request: ChatCompletionRequest,
     team: Dict[str, Any] = Depends(authenticate_team)
 ):
-    # 1. Permission Check
     if request.model not in team["allowed_models"]:
         raise HTTPException(status_code=403, detail="Model not allowed.")
 
-    # 2. Rate Limit Check
     await check_rate_limit(team["id"], team.get("rate_limit_rpm", 60))
-
-    # 3. Daily Budget Check
     await check_budget(team["id"], team.get("daily_budget_usd", 0.0))
 
     enriched_req = enrich_request(request, team)
+    primary_provider = resolve_provider(enriched_req.model)
     
-    # Try primary provider first
-    provider = resolve_provider(enriched_req.model)
+    # Check if primary provider's circuit is open
+    circuit_open = await is_circuit_open(primary_provider.provider_name)
 
     try:
+        if circuit_open:
+            raise Exception(f"Circuit breaker is OPEN for {primary_provider.provider_name}")
+
         if enriched_req.stream:
-            raw_stream = provider.chat_complete_stream(enriched_req)
+            raw_stream = primary_provider.chat_complete_stream(enriched_req)
+            await record_provider_success(primary_provider.provider_name)
             return StreamingResponse(sse_stream_generator(raw_stream), media_type="text/event-stream")
         else:
-            response = await provider.chat_complete(enriched_req)
+            response = await primary_provider.chat_complete(enriched_req)
+            await record_provider_success(primary_provider.provider_name)
             await record_usage(team["id"], response.model, response.usage.prompt_tokens, response.usage.completion_tokens)
             return response
-            
+
     except Exception as primary_error:
-        # --- PHASE 3: AUTOMATIC FALLBACK ROUTING ---
+        # Record failure towards circuit breaker trip threshold
+        await record_provider_failure(primary_provider.provider_name)
+        
         fallback_model = team.get("fallback_model")
         if not fallback_model or fallback_model == enriched_req.model:
-            raise HTTPException(status_code=500, detail=f"Primary Provider Failed & No Fallback: {str(primary_error)}")
+            raise HTTPException(status_code=500, detail=f"Primary failed: {str(primary_error)}")
 
-        print(f"⚠️ Primary provider failed [{enriched_req.model}]. Falling back to [{fallback_model}]...")
+        print(f"Triggering fallback to [{fallback_model}] due to: {str(primary_error)}")
         
         fallback_req = enriched_req.model_copy(update={"model": fallback_model})
         fallback_provider = resolve_provider(fallback_model)
+
         try:
             if fallback_req.stream:
                 raw_stream = fallback_provider.chat_complete_stream(fallback_req)
@@ -94,7 +99,4 @@ async def chat_completions(
                 response = await fallback_provider.chat_complete(fallback_req)
                 return response
         except Exception as fallback_error:
-            raise HTTPException(
-                status_code=500, 
-                detail=f"Both primary and fallback providers failed. Primary: {str(primary_error)} | Fallback: {str(fallback_error)}"
-            )
+            raise HTTPException(status_code=500, detail=f"Both primary and fallback failed.")
