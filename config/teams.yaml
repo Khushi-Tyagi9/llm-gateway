@@ -1,0 +1,21 @@
+teams:
+  - id: "team-eng"
+    name: "Engineering Team"
+    api_key: "sk-eng-secret-key-123"
+    allowed_models:
+      - "llama-3.3-70b-versatile"
+      - "llama3"
+    rate_limit_rpm: 60
+    daily_budget_usd: 10.0
+    system_prompt: "You are an AI assistant helping the Engineering Team. Provide clean, concise code."
+    disclaimer: "[Gateway Policy: All generated code must follow internal security guidelines.]"
+
+  - id: "team-finance"
+    name: "Finance Team"
+    api_key: "sk-fin-secret-key-456"
+    allowed_models:
+      - "llama3"
+    rate_limit_rpm: 10
+    daily_budget_usd: 2.0
+    system_prompt: "You are a financial analysis assistant."
+    disclaimer: "[Gateway Policy: Financial advice provided by AI is informational only.]"
