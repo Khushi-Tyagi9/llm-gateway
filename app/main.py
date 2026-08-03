@@ -9,6 +9,8 @@ from app.models.schema import ChatCompletionRequest, ChatCompletionResponse
 from app.providers.groq import GroqProvider
 from app.providers.ollama import OllamaProvider
 from app.services.enrichment import enrich_request
+from app.services.rate_limiter import check_rate_limit
+from app.services.budget import check_budget, record_usage
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -19,52 +21,55 @@ app = FastAPI(
 groq_provider = GroqProvider(api_key=settings.GROQ_API_KEY)
 ollama_provider = OllamaProvider(base_url=settings.OLLAMA_BASE_URL)
 
-
 def resolve_provider(model_name: str):
     if model_name.startswith("ollama") or model_name in ["llama3", "mistral", "phi3"]:
         return ollama_provider
     else:
         return groq_provider
 
-
 async def sse_stream_generator(stream: AsyncGenerator[str, None]):
     async for chunk in stream:
         yield f"{chunk}\n\n"
 
-
 @app.get("/health")
 async def health_check():
     return {"status": "healthy", "service": settings.PROJECT_NAME}
-
 
 @app.post("/v1/chat/completions")
 async def chat_completions(
     request: ChatCompletionRequest,
     team: Dict[str, Any] = Depends(authenticate_team)
 ):
-    # Enforce model permissions
+    # 1. Permission Check
     if request.model not in team["allowed_models"]:
-        raise HTTPException(
-            status_code=403,
-            detail=f"Team '{team['name']}' is not authorized to use model '{request.model}'."
-        )
+        raise HTTPException(status_code=403, detail="Model not allowed.")
 
-    # Centralized Request Enrichment
+    # 2. Rate Limit Check
+    await check_rate_limit(team["id"], team.get("rate_limit_rpm", 60))
+
+    # 3. Daily Budget Check
+    await check_budget(team["id"], team.get("daily_budget_usd", 0.0))
+
     enriched_req = enrich_request(request, team)
-
     provider = resolve_provider(enriched_req.model)
 
     try:
         if enriched_req.stream:
+            # (Note: Tracking tokens from streams requires intercepting chunks. 
+            # We are bypassing cost tracking on streams for simplicity in this phase)
             raw_stream = provider.chat_complete_stream(enriched_req)
-            return StreamingResponse(
-                sse_stream_generator(raw_stream),
-                media_type="text/event-stream"
-            )
+            return StreamingResponse(sse_stream_generator(raw_stream), media_type="text/event-stream")
         else:
-            return await provider.chat_complete(enriched_req)
+            response = await provider.chat_complete(enriched_req)
+            
+            # 4. Record Token Cost in Redis
+            await record_usage(
+                team_id=team["id"],
+                model=response.model,
+                prompt_tokens=response.usage.prompt_tokens,
+                completion_tokens=response.usage.completion_tokens
+            )
+            return response
+            
     except Exception as e:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Gateway Error [{provider.provider_name}]: {str(e)}"
-        )
+        raise HTTPException(status_code=500, detail=f"Gateway Error: {str(e)}")

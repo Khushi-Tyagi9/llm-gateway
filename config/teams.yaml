@@ -19,3 +19,13 @@ teams:
     daily_budget_usd: 2.0
     system_prompt: "You are a financial analysis assistant."
     disclaimer: "[Gateway Policy: Financial advice provided by AI is informational only.]"
+
+    teams:
+  - id: "team-eng"
+    name: "Engineering Team"
+    api_key: "sk-eng-secret-key-123"
+    allowed_models:
+      - "llama-3.3-70b-versatile"
+      - "llama3"
+    rate_limit_rpm: 60
+    daily_budget_usd: 0.0001

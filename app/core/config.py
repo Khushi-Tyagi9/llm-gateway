@@ -8,6 +8,10 @@ class Settings(BaseSettings):
     GROQ_API_KEY: str = ""
     OLLAMA_BASE_URL: str = "http://localhost:11434"
 
+    # Redis Config
+    REDIS_HOST: str = "localhost"
+    REDIS_PORT: int = 6379
+
     class Config:
         env_file = ".env"
         extra = "ignore"
