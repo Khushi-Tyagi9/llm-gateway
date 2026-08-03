@@ -2,6 +2,7 @@ import os
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.responses import StreamingResponse
 from typing import Dict, Any, AsyncGenerator
+from prometheus_fastapi_instrumentator import Instrumentator
 
 from app.core.config import settings
 from app.core.auth import authenticate_team
@@ -12,11 +13,13 @@ from app.services.enrichment import enrich_request
 from app.services.rate_limiter import check_rate_limit, get_current_rpm_usage # Updated import
 from app.services.budget import check_budget, record_usage, get_team_spend # Updated import
 from app.services.circuit_breaker import is_circuit_open, record_provider_failure, record_provider_success
+
 app = FastAPI(
-    title=settings.PROJECT_NAME,
-    version="1.0.0",
-    description="High-performance async LLM Gateway with multi-provider routing."
+    title="LLM Gateway",
+    description="Enterprise-grade resilient LLM Gateway with multi-provider routing",
+    version="1.0.0"
 )
+Instrumentator().instrument(app).expose(app, endpoint="/metrics", include_in_schema=False)
 
 groq_provider = GroqProvider(api_key=settings.GROQ_API_KEY)
 ollama_provider = OllamaProvider(base_url=settings.OLLAMA_BASE_URL)
